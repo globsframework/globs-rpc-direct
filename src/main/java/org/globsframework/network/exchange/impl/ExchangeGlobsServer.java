@@ -203,7 +203,6 @@ public class ExchangeGlobsServer implements GlobsServer, BufferAccessor {
         private final OnClose onClose;
         private final BufferAccessor bufferAccessor;
         private final BinReader globBinReader;
-        //        private final GlobsCache globsCache;
         private final SerializedInput serializationInput;
         private final OutputStream socketOutputStream;
         private final BufferInputStreamWithLimit bufferedInputStream;
@@ -221,7 +220,6 @@ public class ExchangeGlobsServer implements GlobsServer, BufferAccessor {
             this.clientInfoMap = pathToClient;
             this.bufferedInputStream = new BufferInputStreamWithLimit(inputStream);
             serializationInput = new DefaultSerializationInput(this.bufferedInputStream);
-//            globsCache = new DefaultGlobsCache(100);
             globBinReader = binReader.createFromStream(serializationInput);
         }
 

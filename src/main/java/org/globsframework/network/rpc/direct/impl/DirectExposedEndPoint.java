@@ -2,8 +2,6 @@ package org.globsframework.network.rpc.direct.impl;
 
 import org.globsframework.core.metamodel.GlobType;
 import org.globsframework.core.model.Glob;
-import org.globsframework.core.model.cache.DefaultGlobsCache;
-import org.globsframework.core.model.cache.GlobsCache;
 import org.globsframework.core.utils.serialization.*;
 import org.globsframework.network.rpc.direct.ExposedEndPoint;
 import org.globsframework.serialisation.BinReader;
@@ -117,10 +115,8 @@ public class DirectExposedEndPoint implements ExposedEndPoint {
         private final Socket socket;
         private final BinReader globBinReader;
         private final BinWriter globBinWriter;
-        private final GlobsCache globsCache;
         private final SerializedInput serializationInput;
         private final ByteBufferSerializationOutput serializationOutput;
-        private int requestId = 0;
         private volatile boolean shutdown = false;
 
         public MessageReader(Socket socket, BinReaderFactory binReader, BinWriterFactory binWriter, Map<String, ReceivedWithType> receivers) throws IOException {
@@ -130,19 +126,13 @@ public class DirectExposedEndPoint implements ExposedEndPoint {
             this.receivers = receivers;
             serializationInput = new DefaultSerializationInput(new BufferedInputStream(inputStream));
             serializationOutput = new ByteBufferSerializationOutput(outputStream);
-            globsCache = new DefaultGlobsCache(100);
-            globBinReader = binReader.create(globType -> globsCache.newGlob(globType, requestId), serializationInput);
+            globBinReader = binReader.create(GlobType::instantiate, serializationInput);
             this.globBinWriter = binWriter.create(serializationOutput);
         }
 
         void run() {
             try {
                 while (!shutdown) {
-                    requestId++;
-                    if (requestId == Integer.MAX_VALUE) {
-                        requestId = 1;
-                    }
-                    int callRequestId = requestId;
                     final long order = serializationInput.readNotNullLong();
                     final String path = serializationInput.readUtf8String();
                     final ReceivedWithType receiver = this.receivers.get(path);
@@ -158,8 +148,8 @@ public class DirectExposedEndPoint implements ExposedEndPoint {
                         final Glob receivedMessage = globBinReader.read(receiver.type);
                         // put GlobInstantiator in Scoped Value ??
                         final CompletableFuture<Glob> receive = receiver.receiver.receive(receivedMessage,
-                                globType -> globsCache.newGlob(globType, callRequestId));
-                        receive.whenComplete(new ResponseHandler(order, receivedMessage, callRequestId));
+                                GlobType::instantiate);
+                        receive.whenComplete(new ResponseHandler(order));
                     }
                 }
             } catch (Throwable e) {
@@ -185,35 +175,18 @@ public class DirectExposedEndPoint implements ExposedEndPoint {
 
         private class ResponseHandler implements BiConsumer<Glob, Throwable> {
             private final long order;
-            private final Glob receivedMessage;
-            private final int callRequestId;
 
-            public ResponseHandler(long order, Glob receivedMessage, int callRequestId) {
+            public ResponseHandler(long order) {
                 this.order = order;
-                this.receivedMessage = receivedMessage;
-                this.callRequestId = callRequestId;
             }
 
             @Override
             public void accept(Glob glob, Throwable throwable) {
                 synchronized (MessageReader.this) {
                     try {
-                        if (throwable != null || glob == null) {
-                            serializationOutput.write(order);
-                            globBinWriter.write(((Glob) null));
-                            serializationOutput.flush();
-                            if (receivedMessage != null) {
-                                globsCache.release(receivedMessage, callRequestId);
-                            }
-                        } else {
-                            serializationOutput.write(order);
-                            globBinWriter.write(glob);
-                            serializationOutput.flush();
-                            if (receivedMessage != null) {
-                                globsCache.release(receivedMessage, callRequestId);
-                            }
-                            globsCache.release(glob, callRequestId);
-                        }
+                        serializationOutput.write(order);
+                        globBinWriter.write(throwable != null ? null : glob);
+                        serializationOutput.flush();
                     } catch (Exception e) {
                         // ignored : the input is closed so will already leave the loop
                     }
