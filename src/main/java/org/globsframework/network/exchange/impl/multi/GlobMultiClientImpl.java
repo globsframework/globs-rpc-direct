@@ -152,6 +152,8 @@ public class GlobMultiClientImpl implements GlobMultiClient, ClientShare, EndPoi
     }
 
     void flushPendingWrite() {
+        // owned by this single task, reused across endpoints.
+        final ByteBuffer[] gatherBuffers = new ByteBuffer[64];
         try {
             while (!stop) {
                 final int select = selector.select(1000);
@@ -161,25 +163,26 @@ public class GlobMultiClientImpl implements GlobMultiClient, ClientShare, EndPoi
                         SelectionKey selectionKey = iterator.next();
                         if (selectionKey.isWritable()) {
                             final PendingSelection p = (PendingSelection) selectionKey.attachment();
-                            PendingWrite.DataWithByteBuffer current = p.pendingWrite().getCurrent();
+                            final PendingWrite pendingWrite = p.pendingWrite();
                             while (true) {
-                                try {
-                                    p.channel().write(current.buffer());
-                                } catch (IOException e) {
-                                    current.data().release();
-                                    selectionKey.cancel();
-                                    p.pendingWrite.close();
-                                    break;
-                                }
-                                if (current.buffer().hasRemaining()) {
-                                    log.debug("GlobMultiClientImpl.flushPendingWrite has remaining");
-                                    break;
-                                }
-                                current.data().release();
-                                current = p.pendingWrite().releaseCurrentAndGetNext();
-                                if (current == null) {
+                                final int toWrite = pendingWrite.gather(gatherBuffers);
+                                if (toWrite == 0) {
                                     log.debug("GlobMultiClientImpl.flushPendingWrite no more remaining");
                                     selectionKey.interestOps(0);
+                                    break;
+                                }
+                                try {
+                                    // one syscall for the whole backlog instead of one per queued message.
+                                    p.channel().write(gatherBuffers, 0, toWrite);
+                                } catch (IOException e) {
+                                    selectionKey.cancel();
+                                    pendingWrite.close();
+                                    break;
+                                } finally {
+                                    Arrays.fill(gatherBuffers, 0, toWrite, null);
+                                }
+                                if (!pendingWrite.releaseFullyWritten()) {
+                                    log.debug("GlobMultiClientImpl.flushPendingWrite has remaining");
                                     break;
                                 }
                             }

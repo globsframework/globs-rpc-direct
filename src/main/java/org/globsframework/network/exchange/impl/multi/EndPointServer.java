@@ -217,31 +217,37 @@ public class EndPointServer implements SendData, NByteBufferSerializationInput.N
             return false;
         }
         data.incWriter();
-        if (!pendingWrite.addWriteIfNeeded(data)) {
-            try {
-                data.byteBuffer.mark();
-                if (log.isDebugEnabled()) {
-                    log.debug("Send data to " + serverAddress + " on stream " + data.streamId + " and request " + data.requestId + "  " + clientUUID);
+        // The whole "is anything queued ? then write" sequence must be atomic against the other senders : the
+        // queue only becomes non empty *after* a partial write, so testing it and writing separately lets a
+        // second sender slip its frame between the two halves of a partially written one.
+        // The monitor is the one PendingWrite uses, so the calls below are reentrant and cost nothing more.
+        synchronized (pendingWrite) {
+            if (!pendingWrite.addWriteIfNeeded(data)) {
+                try {
+                    data.byteBuffer.mark();
+                    if (log.isDebugEnabled()) {
+                        log.debug("Send data to " + serverAddress + " on stream " + data.streamId + " and request " + data.requestId + "  " + clientUUID);
+                    }
+                    channel.write(data.byteBuffer);
+                } catch (IOException e) {
+                    log.error("Error writing data to " + serverAddress + "  " + clientUUID, e);
+                    data.byteBuffer.reset();
+                    data.release();
+                    clientShare.connectionLost(serverAddress);
+                    // remove endPoint => add to retry.
+                    return false;
                 }
-                channel.write(data.byteBuffer);
-            } catch (IOException e) {
-                log.error("Error writing data to " + serverAddress + "  " + clientUUID, e);
-                data.byteBuffer.reset();
-                data.release();
-                clientShare.connectionLost(serverAddress);
-                // remove endPoint => add to retry.
-                return false;
-            }
-            if (data.byteBuffer.hasRemaining()) {
-                if (log.isDebugEnabled()) {
-                    log.debug("Request not fully sent to " + serverAddress + ", add to pending write for " + data.streamId + " and request " + data.requestId + "  " + clientUUID);
+                if (data.byteBuffer.hasRemaining()) {
+                    if (log.isDebugEnabled()) {
+                        log.debug("Request not fully sent to " + serverAddress + ", add to pending write for " + data.streamId + " and request " + data.requestId + "  " + clientUUID);
+                    }
+                    pendingWrite.add(data);
+                    setPendingWrite.set();
+                    data.byteBuffer.reset();
+                } else {
+                    data.byteBuffer.reset();
+                    data.release();
                 }
-                pendingWrite.add(data);
-                setPendingWrite.set();
-                data.byteBuffer.reset();
-            } else {
-                data.byteBuffer.reset();
-                data.release();
             }
         }
         return true;
