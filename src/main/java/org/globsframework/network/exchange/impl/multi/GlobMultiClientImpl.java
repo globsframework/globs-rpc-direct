@@ -252,7 +252,7 @@ public class GlobMultiClientImpl implements GlobMultiClient, ClientShare, EndPoi
 
     private Data closeConnectData() {
         final Data data = getFreeData();
-        data.serializedOutput.write(-1);
+        data.serializedOutput.write(-1L); // a frame starts with a long : write(-1) would emit 4 bytes only
         data.serializedOutput.write(CommandId.CLOSE.id);
         data.complete(-1, -1);
         data.incWriter();
@@ -300,23 +300,21 @@ public class GlobMultiClientImpl implements GlobMultiClient, ClientShare, EndPoi
             selector.close();
         } catch (IOException e) {
         }
-        for (EndPointServer pointServeur : connecting.values()) {
-            try {
-                pointServeur.shutdown();
-            } catch (Exception e) {
-            }
-        }
-        for (EndPointServer value : actifEndPoints.values()) {
-            try {
-                value.shutdown();
-            } catch (Exception e) {
-            }
-        }
+        // snapshot under the lock : connectServer/connectionLost mutate actifEndPoints from another thread.
+        final List<EndPointServer> toShutdown = new ArrayList<>();
+        serverAndConnectionLock.lock();
         try {
-            serverAndConnectionLock.lock();
+            toShutdown.addAll(connecting.values());
+            toShutdown.addAll(actifEndPoints.values());
             condition.signalAll();
         } finally {
             serverAndConnectionLock.unlock();
+        }
+        for (EndPointServer endPointServer : toShutdown) { // outside the lock : shutdown calls back connectionLost
+            try {
+                endPointServer.shutdown();
+            } catch (Exception e) {
+            }
         }
     }
 
