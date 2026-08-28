@@ -6,21 +6,16 @@ import org.globsframework.core.metamodel.fields.LongField;
 import org.globsframework.core.metamodel.fields.StringField;
 import org.globsframework.core.metamodel.impl.DefaultGlobTypeBuilder;
 import org.globsframework.serialisation.model.FieldNumber;
-import org.globsframework.serialisation.model.FieldNumber_;
 
 class DummyObject {
     public static final GlobType TYPE;
 
-    @FieldNumber_(1)
     public static final LongField id;
 
-    @FieldNumber_(2)
     public static final StringField name;
 
-    @FieldNumber_(3)
     public static final LongField sendAt;
 
-    @FieldNumber_(4)
     public static final LongField receivedAt;
 
     static {
