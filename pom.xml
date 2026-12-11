@@ -6,7 +6,7 @@
     <packaging>jar</packaging>
     <artifactId>globs-rpc-direct</artifactId>
     <name>Glob simple RPC call using blocking socket</name>
-    <version>5.5.0</version>
+    <version>5.6-SNAPSHOT</version>
 
     <developers>
         <developer>
