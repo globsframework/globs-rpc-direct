@@ -1,5 +1,7 @@
 package org.globsframework.network.exchange.impl.multi;
 
+import java.util.List;
+
 class ExchangeClientToActifServer extends AbstractExchangeClientToServer {
     private final ClientShare clientShare;
 
@@ -9,7 +11,7 @@ class ExchangeClientToActifServer extends AbstractExchangeClientToServer {
     }
 
     @Override
-    boolean send(Data data) {
-        return clientShare.sendToActif(data);
+    boolean send(Data data, List<GlobMultiClientImpl.ServerAddress> sentTo) {
+        return clientShare.sendToActive(data, sentTo);
     }
 }

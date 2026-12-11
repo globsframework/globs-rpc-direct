@@ -41,8 +41,8 @@ public class GlobMultiClientImpl implements GlobMultiClient, ClientShare, EndPoi
     private final Deque<Data> freeSendableData = new ConcurrentLinkedDeque<>();
     private final Deque<ByteBuffer> freeReadBuffers = new ConcurrentLinkedDeque<>();
     private final BinReaderFactory binReaderFactory;
-    private SendData[] actifServer = new SendData[0];
-    private volatile ServerAddress actifEndPoint;
+    private SendData[] activeServer = new SendData[0];
+    private volatile ServerAddress activeEndPoint;
     private volatile boolean stop = false;
 
     public GlobMultiClientImpl(int maxMessageSize, Executor executor, BinReaderFactory binReaderFactory, BinWriterFactory binWriterFactory) throws IOException {
@@ -63,8 +63,8 @@ public class GlobMultiClientImpl implements GlobMultiClient, ClientShare, EndPoi
         serverAndConnectionLock.lock();
         try {
             while (!stop) {
-                if (pendingServerAddresses.isEmpty()) {
-                    condition.await();
+                while (pendingServerAddresses.isEmpty() && !stop) {
+                    condition.await(); // woken by connectionLost / add / close
                 }
                 Set<ServerAddress> dup = new HashSet<>(pendingServerAddresses);
                 pendingServerAddresses.clear();
@@ -72,8 +72,11 @@ public class GlobMultiClientImpl implements GlobMultiClient, ClientShare, EndPoi
                     tryConnect(serverAddress);
                 }
                 condition.signalAll();
-                if (!stop) {
-                    condition.await(5, TimeUnit.SECONDS); // prevent looping top frequently on the pending server not responding
+                // prevent looping too frequently on a pending server not responding : a full 5s, even if signaled
+                // meanwhile (a refused connection calls connectionLost, which signals).
+                long nanos = TimeUnit.SECONDS.toNanos(5);
+                while (!stop && nanos > 0) {
+                    nanos = condition.awaitNanos(nanos);
                 }
             }
         } catch (InterruptedException e) {
@@ -271,7 +274,7 @@ public class GlobMultiClientImpl implements GlobMultiClient, ClientShare, EndPoi
             final long streamId = lastStreamId.incrementAndGet();
             AckMgt ackMgt = ackOption == AckOption.NO_ACK ? NoAck.instance : new AckMgtImpl();
             final Data data = createConnectData(streamId, path, ackOption);
-            for (SendData sendData : actifServer) {
+            for (SendData sendData : activeServer) {
                 sendData.send(data);
             }
             data.release();
@@ -293,7 +296,7 @@ public class GlobMultiClientImpl implements GlobMultiClient, ClientShare, EndPoi
     public void close() {
         stop = true;
         final Data data = closeConnectData();
-        for (SendData sendData : actifServer) {
+        for (SendData sendData : activeServer) {
             sendData.send(data);
         }
         try {
@@ -330,30 +333,52 @@ public class GlobMultiClientImpl implements GlobMultiClient, ClientShare, EndPoi
     }
 
 
-    public boolean sendToActif(Data data) {
-        final EndPointServer endPointServer = actifEndPoints.get(actifEndPoint);
-        if (endPointServer == null) {
+    private static void addSentTo(List<ServerAddress> sentTo, SendData sendData) {
+        if (sentTo != null) {
+            sentTo.add(sendData.serverAddress());
+        }
+    }
+
+    @Override
+    public boolean sendToActive(Data data, List<ServerAddress> sentTo) {
+        // scan the copy-on-write snapshot : actifEndPoints is a HashMap mutated under serverAndConnectionLock.
+        final ServerAddress target = activeEndPoint;
+        if (target == null) {
             return false;
         }
-        return endPointServer.send(data);
-    }
-
-    @Override
-    public boolean sendToAll(Data data) {
-        boolean atLesatOne = false;
-        for (SendData endPointServeur : actifServer) {
-            atLesatOne |= endPointServeur.send(data);
+        for (SendData endPointServer : activeServer) {
+            if (endPointServer.serverAddress().equals(target)) {
+                if (endPointServer.send(data)) {
+                    addSentTo(sentTo, endPointServer);
+                    return true;
+                }
+                return false;
+            }
         }
-        return atLesatOne;
+        return false;
     }
 
     @Override
-    public boolean sendToOne(Data data) {
-        final SendData[] copy = actifServer;
+    public boolean sendToAll(Data data, List<ServerAddress> sentTo) {
+        boolean atLeastOne = false;
+        for (SendData endPointServer : activeServer) {
+            if (endPointServer.send(data)) {
+                addSentTo(sentTo, endPointServer);
+                atLeastOne = true;
+            }
+        }
+        return atLeastOne;
+    }
+
+    @Override
+    public boolean sendToOne(Data data, List<ServerAddress> sentTo) {
+        final SendData[] copy = activeServer;
         final int length = copy.length;
         int random = (int) (Math.random() * length);
         for (int i = 0; i < length; i++) {
-            if (copy[(i + random) % length].send(data)) {
+            final SendData endPointServer = copy[(i + random) % length];
+            if (endPointServer.send(data)) {
+                addSentTo(sentTo, endPointServer);
                 return true;
             }
         }
@@ -361,18 +386,34 @@ public class GlobMultiClientImpl implements GlobMultiClient, ClientShare, EndPoi
     }
 
     @Override
-    public boolean sendToFirst(Data data) {
-        for (SendData endPointServeur : actifServer) {
+    public boolean sendToFirst(Data data, List<ServerAddress> sentTo) {
+        for (SendData endPointServeur : activeServer) {
             if (endPointServeur.send(data)) {
+                addSentTo(sentTo, endPointServeur);
                 return true;
             }
         }
         return false;
+    }
+
+    @Override
+    public boolean sendTo(Data data, ServerAddress[] targets) {
+        final SendData[] copy = activeServer;
+        boolean atLeastOne = false;
+        for (ServerAddress target : targets) {
+            for (SendData endPointServer : copy) {
+                if (endPointServer.serverAddress().equals(target)) {
+                    atLeastOne |= endPointServer.send(data);
+                    break;
+                }
+            }
+        }
+        return atLeastOne;
     }
 
     @Override
     public SendData[] getEndPointServers() {
-        return actifServer;
+        return activeServer;
     }
 
     public Data getFreeData() {
@@ -398,8 +439,12 @@ public class GlobMultiClientImpl implements GlobMultiClient, ClientShare, EndPoi
         serverAndConnectionLock.lock();
         try {
             actifEndPoints.remove(serverAddress);
-            actifServer = actifEndPoints.values().toArray(new EndPointServer[0]);
-            pendingServerAddresses.add(serverAddress);
+            connecting.remove(serverAddress); // a failed attempt must not block the next tryConnect
+            activeServer = actifEndPoints.values().toArray(new EndPointServer[0]);
+            if (!stop && serverAddresses.containsKey(serverAddress)) { // not after close() or unregister()
+                pendingServerAddresses.add(serverAddress);
+                condition.signalAll(); // connectServer may be parked on an empty pending set
+            }
         } catch (Exception e) {
             throw new RuntimeException(e);
         } finally {
@@ -423,7 +468,7 @@ public class GlobMultiClientImpl implements GlobMultiClient, ClientShare, EndPoi
             connecting.remove(serverAddress);
             pendingServerAddresses.remove(serverAddress);
             actifEndPoints.put(serverAddress, endPointServer);
-            actifServer = actifEndPoints.values().toArray(new EndPointServer[0]);
+            activeServer = actifEndPoints.values().toArray(new EndPointServer[0]);
         } finally {
             serverAndConnectionLock.unlock();
         }
@@ -464,7 +509,7 @@ public class GlobMultiClientImpl implements GlobMultiClient, ClientShare, EndPoi
 
         @Override
         public void setActive() {
-            actifEndPoint = serverAddress;
+            activeEndPoint = serverAddress;
         }
 
         @Override
@@ -475,7 +520,7 @@ public class GlobMultiClientImpl implements GlobMultiClient, ClientShare, EndPoi
                 serverAddresses.remove(serverAddress);
                 pendingServerAddresses.remove(serverAddress);
                 remove = actifEndPoints.remove(serverAddress);
-                actifServer = actifEndPoints.values().toArray(new EndPointServer[0]);
+                activeServer = actifEndPoints.values().toArray(new EndPointServer[0]);
             } finally {
                 serverAndConnectionLock.unlock();
             }

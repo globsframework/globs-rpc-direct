@@ -213,6 +213,12 @@ public class GlobSingleClientImpl implements GlobSingleClient {
         }
 
         @Override
+        public Delivery sendTracked(Glob data) {
+            // a single server : "the same servers" is always this connection.
+            return new Delivery(send(data), this::send);
+        }
+
+        @Override
         public void close() {
             requests.remove(streamId);
             synchronized (serializedOutput) {

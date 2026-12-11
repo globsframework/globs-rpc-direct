@@ -14,6 +14,9 @@ import org.junit.jupiter.api.Test;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -296,6 +299,113 @@ public class MultiClientTest {
         Assertions.assertEquals(2, dataReceiver.count.get());
         server1.shutdown();
         executor.shutdown();
+    }
+
+    @Test
+    void sendToSameServer() throws IOException {
+        final ExecutorService executor = Executors.newCachedThreadPool();
+        final List<GlobsServer> servers = new ArrayList<>();
+        final List<Set<Integer>> receivedByServer = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            final GlobsServer server = GlobsServer.create("localhost", 0, executor);
+            final Set<Integer> received = ConcurrentHashMap.newKeySet();
+            server.onPath("/path", onData -> new RecordReceiver(received), ExchangeData.TYPE);
+            servers.add(server);
+            receivedByServer.add(received);
+        }
+        final GlobMultiClient globMultiClient = GlobMultiClient.create();
+        for (GlobsServer server : servers) {
+            globMultiClient.add("localhost", server.getPort());
+        }
+        final Exchange exchange = globMultiClient.connect("/path", new CountDataReceiver(), ExchangeData.TYPE,
+                GlobClient.AckOption.WITH_ACK_AFTER_CLIENT_CALL, GlobClient.SendOption.SEND_TO_ANY);
+        Assertions.assertEquals(3, globMultiClient.waitForActifServer(3, 1000));
+
+        for (int i = 0; i < 50; i++) {
+            final Exchange.Delivery delivery = exchange.sendTracked(ExchangeData.create("first", i, System.nanoTime()));
+            Assertions.assertTrue(delivery.ack().join());
+            Assertions.assertTrue(delivery.sendToSame().send(ExchangeData.create("second", i + 1000, System.nanoTime())).join());
+        }
+
+        int total = 0;
+        for (Set<Integer> received : receivedByServer) {
+            for (int i = 0; i < 50; i++) {
+                Assertions.assertEquals(received.contains(i), received.contains(i + 1000), "payload " + i);
+            }
+            total += received.size();
+        }
+        Assertions.assertEquals(100, total);
+
+        globMultiClient.close();
+        servers.forEach(GlobsServer::shutdown);
+        executor.shutdown();
+    }
+
+    @Test
+    void sendToSameFailsWhileDisconnectedAndResumesOnReconnect() throws IOException, InterruptedException {
+        final ExecutorService executor = Executors.newCachedThreadPool();
+        final Set<Integer> received1 = ConcurrentHashMap.newKeySet();
+        final Set<Integer> received2 = ConcurrentHashMap.newKeySet();
+        GlobsServer server1 = GlobsServer.create("localhost", 0, executor);
+        final GlobsServer server2 = GlobsServer.create("localhost", 0, executor);
+        server1.onPath("/path", onData -> new RecordReceiver(received1), ExchangeData.TYPE);
+        server2.onPath("/path", onData -> new RecordReceiver(received2), ExchangeData.TYPE);
+        final int port1 = server1.getPort();
+
+        final GlobMultiClient globMultiClient = GlobMultiClient.create();
+        globMultiClient.add("localhost", port1);
+        Assertions.assertEquals(1, globMultiClient.waitForActifServer(1, 1000));
+        final Exchange exchange = globMultiClient.connect("/path", new CountDataReceiver(), ExchangeData.TYPE,
+                GlobClient.AckOption.WITH_ACK_AFTER_CLIENT_CALL, GlobClient.SendOption.SEND_TO_FIRST);
+
+        final Exchange.Delivery delivery = exchange.sendTracked(ExchangeData.create("first", 1, System.nanoTime()));
+        Assertions.assertTrue(delivery.ack().join());
+        Assertions.assertEquals(Set.of(1), received1);
+
+        globMultiClient.add("localhost", server2.getPort());
+        Assertions.assertEquals(2, globMultiClient.waitForActifServer(2, 1000));
+
+        server1.shutdown();
+        final long until = System.currentTimeMillis() + 2000;
+        while (globMultiClient.waitForActifServer(2, 0) != 1 && System.currentTimeMillis() < until) {
+            Thread.sleep(10);
+        }
+        Assertions.assertEquals(1, globMultiClient.waitForActifServer(2, 0));
+
+        // server 2 is connected, but it is not the one that took the first payload.
+        final CompletionException exception = Assertions.assertThrows(CompletionException.class,
+                () -> delivery.sendToSame().send(ExchangeData.create("lost", 2, System.nanoTime())).join());
+        Assertions.assertInstanceOf(Exchange.NoServerAvailableException.class, exception.getCause());
+
+        server1 = GlobsServer.create("localhost", port1, executor);
+        server1.onPath("/path", onData -> new RecordReceiver(received1), ExchangeData.TYPE);
+        Assertions.assertEquals(2, globMultiClient.waitForActifServer(2, 10_000));
+
+        Assertions.assertTrue(delivery.sendToSame().send(ExchangeData.create("second", 3, System.nanoTime())).join());
+        Assertions.assertEquals(Set.of(1, 3), received1);
+        Assertions.assertEquals(Set.of(), received2);
+
+        globMultiClient.close();
+        server1.shutdown();
+        server2.shutdown();
+        executor.shutdown();
+    }
+
+    private static class RecordReceiver implements GlobsServer.Receiver {
+        private final Set<Integer> received;
+
+        RecordReceiver(Set<Integer> received) {
+            this.received = received;
+        }
+
+        @Override
+        public void receive(Glob data) {
+            received.add(data.get(ExchangeData.id));
+        }
+
+        @Override
+        public void closed() {
+        }
     }
 
     private static class ResendReceiver implements GlobsServer.Receiver {

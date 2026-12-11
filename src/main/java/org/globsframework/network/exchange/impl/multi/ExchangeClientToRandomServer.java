@@ -1,5 +1,7 @@
 package org.globsframework.network.exchange.impl.multi;
 
+import java.util.List;
+
 class ExchangeClientToRandomServer extends AbstractExchangeClientToServer {
     private final ClientShare clientShare;
 
@@ -9,7 +11,7 @@ class ExchangeClientToRandomServer extends AbstractExchangeClientToServer {
     }
 
     @Override
-    boolean send(Data data) {
-        return clientShare.sendToOne(data);
+    boolean send(Data data, List<GlobMultiClientImpl.ServerAddress> sentTo) {
+        return clientShare.sendToOne(data, sentTo);
     }
 }

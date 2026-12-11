@@ -212,6 +212,11 @@ public class EndPointServer implements SendData, NByteBufferSerializationInput.N
         clientShare.connectionOK(serverAddress, this);
     }
 
+    @Override
+    public GlobMultiClientImpl.ServerAddress serverAddress() {
+        return serverAddress;
+    }
+
     public boolean send(Data data) {
         if (!channel.isConnected()) {
             return false;

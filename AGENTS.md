@@ -112,8 +112,12 @@ the parameter entirely.
   and a spurious one hands a live buffer to another sender.
 - Resilience contract: on `connectionOK` the client **replays a `NEW` frame for every live stream** in
   `requests`, so subscriptions survive a server restart transparently; `connectionLost` drops the endpoint
-  from `actifServer` and requeues the address. `actifServer` is a copy-on-write array read without the lock
-  on the send path.
+  from `activeServer`, requeues the address (unless closed/unregistered) and wakes `connectServer`, which
+  retries at most every 5s. `activeServer` is a copy-on-write array read without the lock on the send path.
+- `Exchange.sendTracked` records the `ServerAddress` of each server the frame was written to; its
+  `SendToSame` resends only to those, **keyed by address**, so it follows a reconnection of the same server
+  (it cannot tell a network blip from a server restart). A target not connected at call time is skipped;
+  none connected → immediate `NoServerAvailableException`.
 
 **`ExchangeGlobsServer`** is one blocking thread per connection off the supplied `Executor`, plus a
 single-thread acceptor. `GlobsServer.OnData.onData(...)` writes straight to the socket `OutputStream` using a

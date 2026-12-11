@@ -1,18 +1,23 @@
 package org.globsframework.network.exchange.impl.multi;
 
 import java.nio.ByteBuffer;
+import java.util.List;
 
 public interface ClientShare {
 
     SendData[] getEndPointServers();
 
-    boolean sendToAll(Data data);
+    // sentTo : when not null, receives the address of each server the data was written (or queued) to.
+    boolean sendToAll(Data data, List<GlobMultiClientImpl.ServerAddress> sentTo);
 
-    boolean sendToOne(Data data);
+    boolean sendToOne(Data data, List<GlobMultiClientImpl.ServerAddress> sentTo);
 
-    boolean sendToActif(Data data);
+    boolean sendToActive(Data data, List<GlobMultiClientImpl.ServerAddress> sentTo);
 
-    boolean sendToFirst(Data data);
+    boolean sendToFirst(Data data, List<GlobMultiClientImpl.ServerAddress> sentTo);
+
+    // send to the currently connected servers among targets ; false if none took it.
+    boolean sendTo(Data data, GlobMultiClientImpl.ServerAddress[] targets);
 
     Data getFreeData();
 
