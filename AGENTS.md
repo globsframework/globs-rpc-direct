@@ -89,8 +89,8 @@ before reading the payload (`WITH_ACK_BEFORE_READ_DATA`) or after the receiver r
 (`WITH_ACK_AFTER_CLIENT_CALL`); `NO_ACK` returns an already-completed future. `WITH_ACK_BEFORE_CLIENT_CALL`
 is decoded by the server but **never acted on** — a stream using it never gets an ack.
 
-**`SendOption`** (`SEND_TO_ALL` / `FIRST` / `ANY` / `ACTIVE`) selects which `AbstractExchangeClientToServer`
-subclass fans a message out. It is meaningful **only for `GlobMultiClient`**; `GlobSingleClientImpl` ignores
+**`SendOption`** (`SEND_TO_ALL` / `FIRST` / `ANY` / `ACTIVE`) selects the `ClientShare.sendToXxx`
+strategy (a `Sender` method reference held by the single `ExchangeClientToServer`) that fans a message out. It is meaningful **only for `GlobMultiClient`**; `GlobSingleClientImpl` ignores
 the parameter entirely.
 
 ## Architecture notes that span files

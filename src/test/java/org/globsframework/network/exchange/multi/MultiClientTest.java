@@ -342,6 +342,48 @@ public class MultiClientTest {
     }
 
     @Test
+    void sendToSameAllServers() throws IOException {
+        final ExecutorService executor = Executors.newCachedThreadPool();
+        final List<GlobsServer> servers = new ArrayList<>();
+        final List<Set<Integer>> receivedByServer = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            final GlobsServer server = GlobsServer.create("localhost", 0, executor);
+            final Set<Integer> received = ConcurrentHashMap.newKeySet();
+            server.onPath("/path", onData -> new RecordReceiver(received), ExchangeData.TYPE);
+            servers.add(server);
+            receivedByServer.add(received);
+        }
+        final GlobMultiClient globMultiClient = GlobMultiClient.create();
+        // only the first two take the tracked payload.
+        globMultiClient.add("localhost", servers.get(0).getPort());
+        globMultiClient.add("localhost", servers.get(1).getPort());
+        final Exchange exchange = globMultiClient.connect("/path", new CountDataReceiver(), ExchangeData.TYPE,
+                GlobClient.AckOption.WITH_ACK_AFTER_CLIENT_CALL, GlobClient.SendOption.SEND_TO_ALL);
+        Assertions.assertEquals(2, globMultiClient.waitForActifServer(2, 1000));
+
+        final Exchange.Delivery delivery = exchange.sendTracked(ExchangeData.create("first", 1, System.nanoTime()));
+        Assertions.assertTrue(delivery.ack().join());
+
+        globMultiClient.add("localhost", servers.get(2).getPort());
+        Assertions.assertEquals(3, globMultiClient.waitForActifServer(3, 1000));
+
+        Assertions.assertTrue(delivery.sendToSame().send(ExchangeData.create("second", 2, System.nanoTime())).join());
+        exchange.send(ExchangeData.create("third", 3, System.nanoTime())).join();
+
+        final long until = System.currentTimeMillis() + 2000;
+        while (receivedByServer.stream().mapToInt(Set::size).sum() < 7 && System.currentTimeMillis() < until) {
+            Thread.onSpinWait();
+        }
+        Assertions.assertEquals(Set.of(1, 2, 3), receivedByServer.get(0));
+        Assertions.assertEquals(Set.of(1, 2, 3), receivedByServer.get(1));
+        Assertions.assertEquals(Set.of(3), receivedByServer.get(2));
+
+        globMultiClient.close();
+        servers.forEach(GlobsServer::shutdown);
+        executor.shutdown();
+    }
+
+    @Test
     void sendToSameFailsWhileDisconnectedAndResumesOnReconnect() throws IOException, InterruptedException {
         final ExecutorService executor = Executors.newCachedThreadPool();
         final Set<Integer> received1 = ConcurrentHashMap.newKeySet();
